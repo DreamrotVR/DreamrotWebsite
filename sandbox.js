@@ -125,8 +125,8 @@ const puffOut = (x, y, sp, n = 1, c = WHITE, o) => { for (let i = 0; i < n; i++)
 
 /* ---------- sound, all made on the spot ---------- */
 let ear = null, out, muted = false, hush = 0, playing = 0, tape; try { muted = localStorage.getItem('yard-muted') === '1'; } catch {}
-function listen() {                                                // browsers allow sound only after a click, tap or key
-  if (ear) { if (ear.state === 'suspended') ear.resume(); return; } const A = window.AudioContext || window.webkitAudioContext; if (!A) return; ear = new A();
+function listen() {                                                // browsers allow sound only after a click, a key or a finger that lets go again
+  if (ear) { if (ear.state !== 'running') ear.resume()?.catch?.(() => {}); return; } const A = window.AudioContext || window.webkitAudioContext; if (!A) return; ear = new A();
   const squeeze = ear.createDynamicsCompressor(); squeeze.threshold.value = -16; squeeze.ratio.value = 7; out = ear.createGain(); out.gain.value = muted ? 0 : .55; out.connect(squeeze); const lid = ear.createDynamicsCompressor(), end = ear.createGain(); lid.threshold.value = -5; lid.knee.value = 2; lid.ratio.value = 20; lid.attack.value = .001; lid.release.value = .09; end.gain.value = .62; squeeze.connect(lid); lid.connect(end); end.connect(ear.destination);
   tape = ear.createBuffer(1, ear.sampleRate * 2, ear.sampleRate); const d = tape.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = random() * 2 - 1;
 }
@@ -643,11 +643,11 @@ const yard = { W: 0, H: 0, D: 1, soft: 1, dock: 0, half0: 0, half: 0, goal: 0, b
 const flat = (([x, y, w, h]) => ({ a: uv(x + 4, y + 4, ...SHEET), b: uv(x + w - 4, y + h - 4, ...SHEET), w: 1, h: 1, x: .5, y: .5 }))(spots.px), SOIL = { a: uv(1198, 459, 2400, 461), b: uv(1202, 460, 2400, 461), w: 1, h: 1, x: .5, y: 0 };
 function fit() {
   const W = section.clientWidth, H = section.clientHeight; if (!W || !H) return; yard.W = W; yard.H = H; yard.dock = dock.offsetHeight; yard.D = min(devicePixelRatio || 1, W * H > 1.5e6 ? 1.5 : 2) * yard.soft;
-  const w = round(W * yard.D), h = round(H * yard.D), play = H - yard.dock; if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const w = round(W * yard.D), h = round(H * yard.D), play = H - yard.dock, fresh = canvas.width !== w || canvas.height !== h; if (fresh) { canvas.width = w; canvas.height = h; }
   cam.base = clamp(min(play / 6.3, W / 5.4), 40, 150); yard.half0 = W / 2 / cam.base; yard.goal = max(yard.goal, yard.half0); yard.half ||= yard.half0;
   heaven = []; let s = 7; const r = () => (s = s * 16807 % 2147483647) / 2147483647, big = clamp(W * .064, 44, 112), deep = play * .72, o = section.getBoundingClientRect(), keep = [...copy.children].map(e => e.getBoundingClientRect());
   for (let y = big * .4, row = 0; y < deep; row++) { const size = big * (1 - .6 * y / deep), gap = size * 2.72; for (let x = W / 2 - ceil(W / 2 / gap + 1) * gap + (row % 2 ? gap / 2 : 0); x < W + gap; x += gap) { const e = { x: x + (r() - .5) * gap * .3, y: y + (r() - .5) * size * .5, a: size * (.8 + r() * .3), puff: r() * 6 | 0, day: r() < .26, ox: 0, oy: 0, blink: rnd(1, 9) }; e.hid = keep.some(q => e.x + e.a > q.left - o.left && e.x - e.a < q.right - o.left && e.y + e.a * .8 > q.top - o.top && e.y - e.a * .8 < q.bottom - o.top); heaven.push(e); } y += size * 1.42; }
-  aimCamera(0); if (!raf) draw();
+  aimCamera(0); if (!raf || fresh) draw();                        // a new size empties the canvas: fill it again before anyone sees it
 }
 function aimCamera(dt) {
   const { W, H, dock } = yard, was = yard.half, play = H - dock; yard.goal = max(yard.goal, yard.half0, .5 * sqrt(max(0, filled) * W / (.36 * play)), yard.big * 1.7); yard.half += (yard.goal - yard.half) * min(1, dt * 2); if (yard.goal - yard.half < .002) yard.half = yard.goal;
@@ -725,18 +725,24 @@ function tick(dt, sub) {
   if (tickNo % 30 === 0) { let big = 0; for (const l of layers) for (const t of l) if (!t.dead && t.i !== undefined && (t.stowed ? clock > t.back : S[t.i * 8 + 1] < -3 && !t.k.still)) bring(t, rnd(-.8, .8) * yard.half, cam.top * .8, 0, 0); for (const l of layers) for (const t of l) big = max(big, t.k.r * t.s * (t.k.name === 'homely' ? 1.6 : 1)); yard.big = big; }
 }
 let raf = 0, before = 0, owed = 0, level = 0, cost = 2, frames = 16, shooting = false, flow = null;
+const lag = { t: 0, n: 0, was: 0, soft: 1, from: 3 };
+function pixels(gap) {                                             // a slow graphics card gets fewer pixels. If that does not help, the picture turns sharp again: some phones just stay at 30 frames a second to save power
+  if (gap > 1000) return; frames += (gap - frames) * .04; if (wall < lag.from) return; lag.t += gap; lag.n++; if (lag.t < 1500 || lag.n < 8) return; const ms = lag.t / lag.n; lag.t = lag.n = 0; lag.from = wall + .3;
+  if (lag.was) { const better = ms < lag.was * .88; lag.was = 0; if (better) return; yard.soft = lag.soft; lag.from = wall + 60; fit(); }
+  else if (ms > 38 && cost < 9 && yard.soft > .45) { lag.was = ms; lag.soft = yard.soft; yard.soft = max(.42, yard.soft * (ms > 66 ? .56 : .75)); fit(); }
+}
 function frame(now) {
-  raf = requestAnimationFrame(frame); const real = clamp((now - before) / 1000, .001, .25); before = now; wall += real; pdt = min(real, .033); frames += (real * 1000 - frames) * .04; const want = power.stop ? 0 : power.slow ? .2 : 1; speed += (want - speed) * min(1, real * 9); if (abs(want - speed) < .005) speed = want;
+  raf = requestAnimationFrame(frame); const gap = now - before, real = clamp(gap / 1000, .001, .25); before = now; wall += real; pdt = min(real, .033); const want = power.stop ? 0 : power.slow ? .2 : 1; speed += (want - speed) * min(1, real * 9); if (abs(want - speed) < .005) speed = want;
   aimCamera(real); steer(real); pour(real); const dt = level > 1 ? 1 / 30 : 1 / 60, sub = level ? 3 : 4, most = cost > 13 ? 1 : 3; owed += real * speed; let n = 0; while (owed >= dt && n < most) { const t0 = performance.now(); tick(dt, sub); cost += (performance.now() - t0 - cost) * .07; owed -= dt; n++; } if (owed > dt) owed = dt * .999;      // too much going on: time slows down, nothing is thrown away
   al = clamp(owed / dt, 0, 1); if (!speed) { trigger(shooting); moveBits(real * .1); if (grab) { const g = grab; carry(g.t, hand.x + g.dx, hand.y + g.dy); } }
-  if (n) { if (level < 2 && cost > (level ? 11 : 8)) { level++; cost *= level > 1 ? 1 : .8; } else if (level && cost < (level > 1 ? 6 : 4)) level--; } draw(); hud(real);
-  if (frames > 30 && cost < 9 && yard.soft > .5 && wall > 4) { yard.soft *= .75; frames = 16; fit(); }     // a slow graphics card gets fewer pixels
+  if (n) { if (level < 2 && cost > (level ? 11 : 8)) { level++; cost *= level > 1 ? 1 : .8; } else if (level && cost < (level > 1 ? 6 : 4)) level--; } draw(); hud(real); pixels(gap);
 }
 
 /* ---------- the toolbox ---------- */
 const copy = section.querySelector('.copy'), dock = el('div', { className: 'dock' }), tabs = el('div', { className: 'tabs' }), knobs = el('div', { className: 'knobs' }), tray = el('div', { className: 'tray' }), tally = el('span', { className: 'tally' }), tip = el('p', { className: 'tip' }), said = el('div', { className: 'said' }), CARD = 96;
 tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'What to put in the yard'); tip.setAttribute('role', 'status'); said.setAttribute('aria-hidden', 'true');
-const css = `.yard .dock{position:absolute;z-index:4;inset:auto 0 0;display:grid;grid-template:"tabs knobs" auto "tray tray" auto/minmax(0,1fr) auto;gap:8px 18px;padding:10px var(--gut) calc(12px + env(safe-area-inset-bottom,0px));background:#060505;color:#f4f0e8;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+const css = `.yard.on{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.yard .dock{position:absolute;z-index:4;inset:auto 0 0;display:grid;grid-template:"tabs knobs" auto "tray tray" auto/minmax(0,1fr) auto;gap:8px 18px;padding:10px var(--gut) calc(12px + env(safe-area-inset-bottom,0px));background:#060505;color:#f4f0e8;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .yard .dock button{min-height:0;padding:0;background:none;color:inherit;transition:background .12s,color .12s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}.yard .dock button:active{transform:none}
 .yard .tabs{grid-area:tabs;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;margin-left:-14px}.yard .tabs::-webkit-scrollbar,.yard .tray>div::-webkit-scrollbar{display:none}
 .yard .tabs button{flex:none;height:42px;padding:0 14px;border-radius:99px;font:400 20px/1 "Dreamrot Clean",Arimo,Arial,sans-serif;letter-spacing:-.01em;white-space:nowrap}.yard .tabs button:hover{background:#2a1c1b}.yard .tabs button[aria-selected=true]{background:#f4f0e8;color:#1f1312}
@@ -828,7 +834,7 @@ canvas.addEventListener('pointermove', e => {
   if (!act.moved && hypot(hand.u - act.u, hand.v - act.v) > (e.pointerType === 'mouse' ? 5 : 10)) act.moved = true; if (act.kind === 'pan') { yard.x -= (hand.u - u) / cam.z; yard.y += (hand.v - v) / cam.z; }
 });
 function letGoAll() { shooting = false; if (flow && !flow.card) flow = null; drop(); act = null; hand.on = false; }
-canvas.addEventListener('pointerup', e => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; if (!act || e.pointerId !== act.id) return; const a = act, tap = !a.moved && wall - a.at < .34, poured = !!flow; letGoAll(); if (a.kind === 'grab' && tap && a.t) use(a.t); if (a.touch && tap && !poured) { if (a.kind === 'drop') placeOne(); else if (a.kind === 'tool' && !a.lock) TOOL[tool]?.tap(hand.x, hand.y, false); } if (e.pointerType !== 'mouse') hand.over = !!gun.on; });
+canvas.addEventListener('pointerup', e => { listen(); touches.delete(e.pointerId); if (touches.size < 2) pinch = null; if (!act || e.pointerId !== act.id) return; const a = act, tap = !a.moved && wall - a.at < .34, poured = !!flow; letGoAll(); if (a.kind === 'grab' && tap && a.t) use(a.t); if (a.touch && tap && !poured) { if (a.kind === 'drop') placeOne(); else if (a.kind === 'tool' && !a.lock) TOOL[tool]?.tap(hand.x, hand.y, false); } if (e.pointerType !== 'mouse') hand.over = !!gun.on; });
 canvas.addEventListener('pointercancel', e => { touches.delete(e.pointerId); pinch = null; if (act && e.pointerId === act.id) letGoAll(); }); canvas.addEventListener('pointerleave', () => { if (!act) hand.over = false; }); canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('touchstart', e => { if (act?.lock || yard.full) e.preventDefault(); }, { passive: false }); canvas.addEventListener('touchmove', e => { if ((act?.lock || yard.full) && e.cancelable) e.preventDefault(); }, { passive: false });     // the page keeps scrolling unless you really hold something
 canvas.addEventListener('wheel', e => { if (!yard.full && !e.ctrlKey) return; e.preventDefault(); where(e); zoomTo(exp(-e.deltaY * (e.ctrlKey ? .01 : .0016)), hand.u, hand.v); }, { passive: false });
@@ -838,7 +844,10 @@ addEventListener('blur', () => { letGoAll(); flow = null; });
 /* ---------- buttons, full screen, words ---------- */
 function undo() { while (made.length) { const t = made.pop(); if (t.dead) continue; if (!t.stowed) dust(X(t), Y(t), 4, hex('#ffffff'), 1.2); noise.pop(X(t)); remove(t); return; } hint('Nothing left to undo.', 2); }
 function clear() { let n = 0; letGoAll(); for (const t of layers.flat()) { if (!t.stowed && near(t) && n++ < 120) dust(X(t), Y(t), 1, hex('#f4f0e8'), 1.4); remove(t); } sweep(); soon.length = voids.length = talk.length = made.length = 0; woken.clear(); jets.clear(); gun.held = first = null; filled = count = 0; yard.goal = yard.half0; yard.big = 0; yard.zoom = 1; noise.whoosh(cam.x); }
-function snap() { draw(); canvas.toBlob(b => { if (!b) return; const a = el('a', { href: URL.createObjectURL(b), download: 'dreamrot-yard.png' }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); }); noise.click(); flashy = calm ? 0 : .6; hint('Saved as a picture.', 2.5); }
+function snap() {                                                  // without the strip behind the toolbox, and sharp even where the yard is drawn with fewer pixels
+  const { W, H } = yard; yard.D = min(2, sqrt(9e6 / (W * H))); const w = canvas.width = round(W * yard.D), all = canvas.height = round(H * yard.D), h = round((H - yard.dock) * yard.D), c = el('canvas', { width: w, height: h }); draw(); c.getContext('2d').drawImage(canvas, 0, 0, w, h, 0, 0, w, h); fit(); if (canvas.height === all) draw();
+  c.toBlob(b => { if (!b) return; const a = el('a', { href: URL.createObjectURL(b), download: 'dreamrot-yard.png' }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); });
+  noise.click(); flashy = calm ? 0 : .6; hint('Saved as a picture.', 2.5); }
 let hole = null, backTo = 0;
 function big(on) {
   if (on === yard.full) return; if (!on && document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }       // the browser leaves first and then calls back here, so the page keeps its place
